@@ -95,7 +95,7 @@ jobs:
       JOBS: "3"
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Show Xcode and disk
         run: |
@@ -136,13 +136,13 @@ jobs:
       # first and only falls back to /usr/libexec/java_home -v 19,
       # so setting JAVA_HOME via setup-java is enough.
       - name: Set up JDK 19
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "19"
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@v10.4.2
 
       # xcodegen: generates TVBox.xcodeproj from project.yml
       # maven: build-java-host.sh needs mvn on PATH
@@ -162,19 +162,19 @@ jobs:
 
       # ---- Caches: the first run is slow mainly because of these ----
       - name: Cache FFmpeg build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/tvbox-ffmpeg
           key: tvbox-ffmpeg-${{ runner.os }}-${{ hashFiles('Scripts/build-apple-ffmpeg.sh') }}
 
       - name: Cache libass build
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/tvbox-libass
           key: tvbox-libass-${{ runner.os }}-${{ hashFiles('Scripts/build-apple-libass.sh') }}
 
       - name: Cache NodeMobile download
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/tvbox-nodejs-mobile
           key: tvbox-nodejs-mobile-${{ runner.os }}-${{ hashFiles('Scripts/fetch-node-mobile.sh') }}
@@ -182,7 +182,7 @@ jobs:
       # The embedded JVM is the heaviest part; cache it separately.
       # If the cache is evicted, the build simply recompiles it.
       - name: Cache Apple runtime (embedded JVM)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             build/apple-runtime
@@ -294,7 +294,7 @@ jobs:
           unzip -l YingxiaPro-unsigned.ipa | head -20
 
       - name: Upload unsigned IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: YingxiaPro-unsigned-ipa
           path: build/ci/YingxiaPro-unsigned.ipa
@@ -305,7 +305,7 @@ jobs:
       # so also publish the IPA as a (pre)release: one per run,
       # tagged ios-build-<run number>, kept permanently.
       - name: Publish IPA to Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ios-build-${{ github.run_number }}
           name: iOS build #${{ github.run_number }}
@@ -317,7 +317,7 @@ jobs:
 
       - name: Upload build logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: build-logs
           path: build/ci/archive.log
