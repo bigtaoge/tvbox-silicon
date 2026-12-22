@@ -340,6 +340,7 @@ private struct MusicHome: View {
         #if !os(tvOS)
         if let track = store.music.track {
             MusicNowPlayingLink(track: track).padding(.bottom, 20)
+            MusicHomeControls().padding(.bottom, 20)
         }
         MusicHomeLyricsCard().padding(.bottom, 20)
         #endif
@@ -464,6 +465,145 @@ private struct MusicNowPlayingLink: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+#endif
+
+#if !os(tvOS)
+/// Playback controls on the Music page between Now Playing and the lyrics card: scrubber,
+/// play mode, previous, play/pause, next and Up Next, so none of it needs the Dynamic Island.
+private struct MusicHomeControls: View {
+    @Environment(Store.self) private var store
+    @State private var scrubbing: Double?
+
+    var body: some View {
+        let music = store.music
+        VStack(spacing: 10) {
+            progress(music)
+            HStack {
+                Spacer()
+                modeButton(music)
+                Spacer()
+                control("backward.fill", size: 24, label: "Previous") { music.previous() }
+                Spacer()
+                Group {
+                    if music.failure != nil {
+                        control("arrow.clockwise", size: 30, label: "Retry") { music.retry() }
+                    } else if music.busy && !music.isPlaying {
+                        ProgressView().frame(width: 56, height: 56)
+                    } else {
+                        control(music.isPlaying ? "pause.fill" : "play.fill", size: 36,
+                                label: music.isPlaying ? "Pause" : "Play") { music.toggle() }
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                }
+                Spacer()
+                control("forward.fill", size: 24, label: "Next") { music.next() }
+                    .disabled(!music.canAdvance)
+                Spacer()
+                RouteLink { MusicQueuePage() } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "list.bullet").font(.system(size: 20))
+                        Text("待播").font(.caption2)
+                    }
+                    .frame(width: 56, height: 56).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(L10n.text("Up Next"))
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .contentPanel(cornerRadius: 20)
+    }
+
+    @ViewBuilder private func progress(_ music: MusicPlaybackSession) -> some View {
+        let total = max(music.duration ?? 0, 1)
+        HStack(spacing: 10) {
+            Text(MusicTime.text(scrubbing ?? music.seekingTo ?? music.position))
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            Slider(value: Binding(get: { scrubbing ?? min(music.seekingTo ?? music.position, total) },
+                                  set: { scrubbing = $0 }), in: 0...total) { editing in
+                if !editing, let target = scrubbing { music.seek(to: target); scrubbing = nil }
+            }
+            .tint(Brand.accent)
+            .transaction { $0.animation = nil }
+            .disabled(!music.hasStream || music.duration == nil)
+            Text(music.duration.map(MusicTime.text) ?? "--:--")
+                .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+        }
+    }
+
+    private func control(_ symbol: String, size: CGFloat, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: size))
+                .frame(width: 56, height: 56).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.text(label))
+    }
+
+    /// One button cycling 顺序 → 随机 → 单曲循环 → 列表循环, over the session's existing
+    /// shuffle and repeat state.
+    private func modeButton(_ music: MusicPlaybackSession) -> some View {
+        let mode = playMode(music)
+        return Button { cycleMode(music, from: mode) } label: {
+            VStack(spacing: 2) {
+                Image(systemName: mode.symbol).font(.system(size: 20))
+                Text(mode.label).font(.caption2)
+            }
+            .foregroundStyle(mode == .sequence ? AnyShapeStyle(.secondary) : AnyShapeStyle(Brand.accent))
+            .frame(width: 56, height: 56).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(mode.label)
+    }
+
+    private enum PlayMode: Equatable {
+        case sequence, shuffle, repeatOne, repeatAll
+        var symbol: String {
+            switch self {
+            case .sequence, .repeatAll: "repeat"
+            case .shuffle: "shuffle"
+            case .repeatOne: "repeat.1"
+            }
+        }
+        var label: String {
+            switch self {
+            case .sequence: "顺序"
+            case .shuffle: "随机"
+            case .repeatOne: "单曲"
+            case .repeatAll: "列表"
+            }
+        }
+    }
+
+    private func playMode(_ music: MusicPlaybackSession) -> PlayMode {
+        if music.shuffled { return .shuffle }
+        switch music.repeatMode {
+        case .one: return .repeatOne
+        case .all: return .repeatAll
+        case .off: return .sequence
+        }
+    }
+
+    private func cycleMode(_ music: MusicPlaybackSession, from mode: PlayMode) {
+        func setRepeat(_ target: MusicRepeatMode) {
+            var guardCount = 0
+            while music.repeatMode != target && guardCount < 3 { music.cycleRepeat(); guardCount += 1 }
+        }
+        switch mode {
+        case .sequence:
+            setRepeat(.off)
+            if !music.shuffled { music.toggleShuffle() }
+        case .shuffle:
+            if music.shuffled { music.toggleShuffle() }
+            setRepeat(.one)
+        case .repeatOne:
+            setRepeat(.all)
+        case .repeatAll:
+            setRepeat(.off)
+        }
     }
 }
 #endif

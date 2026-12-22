@@ -20,6 +20,9 @@ extension Store {
     private var artworkURL: URL?
     private var artwork: MPMediaItemArtwork?
     private var artworkTask: Task<Void, Never>?
+    /// Wakes at the next lyric line, so the Lock Screen and Dynamic Island follow the song
+    /// without the position being watched (it changes four times a second).
+    private var lyricTask: Task<Void, Never>?
 
     private init(store: Store) {
         self.store = store
@@ -37,12 +40,19 @@ extension Store {
         var count: Int
         var seeking: Bool
         var video: Bool
+        /// The lyrics themselves, not the current line: the line is worked out from the
+        /// position when the info is written, and a timer wakes for the next one. Watching
+        /// the position instead would rewrite the info on every tick.
+        var lyrics: MusicLyrics?
+        var lyricsOffset: Double
+        var seekingTo: Double?
     }
 
     private var state: State {
         let music = store.music
         return State(track: music.track?.id, phase: music.phase, duration: music.duration, index: music.queue?.index,
-                     count: music.queue?.tracks.count ?? 0, seeking: music.seekingTo != nil, video: store.playing != nil)
+                     count: music.queue?.tracks.count ?? 0, seeking: music.seekingTo != nil, video: store.playing != nil,
+                     lyrics: music.lyrics, lyricsOffset: music.lyricsOffset, seekingTo: music.seekingTo)
     }
 
     private func observe() {
@@ -54,6 +64,7 @@ extension Store {
     private func update() {
         let music = store.music, center = MPNowPlayingInfoCenter.default()
         guard let track = music.track, store.playing == nil else {
+            lyricTask?.cancel(); lyricTask = nil
             if active {
                 active = false
                 for (command, target) in targets { command.removeTarget(target) }
@@ -68,15 +79,23 @@ extension Store {
         commands.nextTrackCommand.isEnabled = music.queue?.hasNext == true
         commands.previousTrackCommand.isEnabled = true
 
+        // The line being sung goes where the artist usually is: that is the line the Lock
+        // Screen and the expanded Dynamic Island show under the title. The artist moves to
+        // the album line, so it is not lost; with no synced lyric (or in an instrumental
+        // gap) the artist stays where it was.
+        let lyric = currentLyricText(music)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
-            MPMediaItemPropertyArtist: track.artistLine,
+            MPMediaItemPropertyArtist: lyric ?? track.artistLine,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: music.seekingTo ?? music.position,
             MPNowPlayingInfoPropertyPlaybackRate: music.phase == .playing ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
         ]
-        if let album = track.album ?? music.queue?.source { info[MPMediaItemPropertyAlbumTitle] = album }
+        if lyric != nil {
+            info[MPMediaItemPropertyAlbumTitle] = [track.artistLine, track.album ?? music.queue?.source]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        } else if let album = track.album ?? music.queue?.source { info[MPMediaItemPropertyAlbumTitle] = album }
         if let duration = music.duration { info[MPMediaItemPropertyPlaybackDuration] = duration }
         if let queue = music.queue, queue.tracks.count > 1 {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = queue.index
@@ -89,6 +108,31 @@ extension Store {
         case .playing: .playing
         case .idle: .stopped
         default: .paused
+        }
+        scheduleNextLyric(music)
+    }
+
+    /// The synced line being sung now, nil before the first line, in a gap, or unsynced.
+    private func currentLyricText(_ music: MusicPlaybackSession) -> String? {
+        guard let lyrics = music.lyrics, let index = music.currentLyric, lyrics.lines.indices.contains(index) else { return nil }
+        let text = lyrics.lines[index].text.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
+
+    /// While playing, wake when the next line starts and rewrite the info. Pausing, seeking,
+    /// switching songs and the lyrics arriving all go through `update()` (they are in `State`),
+    /// which cancels and re-anchors this; a seek re-anchors again when it lands.
+    private func scheduleNextLyric(_ music: MusicPlaybackSession) {
+        lyricTask?.cancel(); lyricTask = nil
+        guard music.phase == .playing, let lyrics = music.lyrics, lyrics.synced else { return }
+        let sung = (music.seekingTo ?? music.position) + music.lyricsOffset
+        guard let next = lyrics.lines.first(where: { $0.time > sung + 0.001 }) else { return }
+        let delay = next.time - sung
+        guard delay.isFinite, delay > 0 else { return }
+        lyricTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            self?.update()
         }
     }
 
